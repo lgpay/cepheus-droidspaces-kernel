@@ -1,17 +1,18 @@
 name: Build cepheus Droidspaces kernel
 
-# Builds the cepheus (Mi 9) Droidspaces kernel from the InfiniR source tree,
-# applies the close_range() fix, and packages an AnyKernel3 flashable zip.
+# Builds the Xiaomi Mi 9 (cepheus) Droidspaces kernel for crDroid 16 from the
+# InfiniR 4.14.355 source tree, applies the close_range() fd-table clamp fix,
+# verifies all KSU/SUSFS/Droidspaces/Docker config gates, and packages an
+# AnyKernel3 flashable zip.
 #
-# Reproducibility: source commit, KSU-Next commit and .config are all pinned.
-#
-# Two hard-won rules baked into this workflow:
-#  1. KernelSU-Next MUST be fetched as a real git checkout. Its Makefile
-#     derives the embedded version string/code from git; the old tarball
-#     fetch silently produced a kernel with no "v3.0.1-legacy" string.
-#     The "Verify built image" step below is the regression gate for that.
-#  2. The toolchain is clang r547379 — the one the flash-verified local
-#     v5/v6 builds used. No silent fallback to a different clang.
+# Reproducibility rules baked into this workflow:
+#  1. Kernel source commit, KernelSU-Next commit (sidex15/KernelSU-Next
+#     legacy-susfs-v2), and configs/cepheus_droidspaces_defconfig are pinned.
+#  2. KernelSU-Next MUST be fetched as a real git checkout (not a tarball), so
+#     its Kbuild computes the real KSU_VERSION and KSU_VERSION_TAG from git.
+#  3. The toolchain is pinned to AOSP clang r547379 (cached via actions/cache).
+#  4. Standardized kernel release string:
+#       4.14.355-openela-Droidspaces-<release_tag>
 
 on:
   workflow_dispatch:
@@ -21,25 +22,30 @@ on:
         default: '16.0-ksun'
         required: true
       expected_commit:
-        description: 'Expected branch head (reproducibility guard)'
+        description: 'Expected upstream branch HEAD (reproducibility guard)'
         default: '6ad047b70d809d7dee1fc090dbe2c252ff43b7eb'
         required: true
+      ksu_repo:
+        description: 'KernelSU-Next git repository URL'
+        default: 'https://github.com/sidex15/KernelSU-Next.git'
+        required: true
       ksu_ref:
-        description: 'KernelSU-Next ref to check out'
+        description: 'Pinned KernelSU-Next commit (paired with tree SUSFS v2.1.0)'
         default: '00cb93e0bc8bf3ca3680c7e8a3d7cf11d0b59071'
         required: true
-      artifact_name:
-        description: 'Output zip filename'
-        default: 'cepheus-crDroid-Droidspaces-v6.zip'
-        required: true
       release_tag:
-        description: 'Release tag to create or update'
-        default: 'v6'
+        description: 'Release tag (also appended to LOCALVERSION, e.g. v7)'
+        default: 'v7'
         required: true
       release_title:
-        description: 'Release title'
-        default: 'v6 — cepheus Droidspaces kernel (crDroid 16)'
+        description: 'GitHub Release title'
+        default: 'v7 — cepheus Droidspaces kernel (crDroid 16)'
         required: true
+      publish_release:
+        description: 'Publish GitHub Release (set false for dry-run / test builds)'
+        type: boolean
+        default: true
+        required: false
 
 permissions:
   contents: write
@@ -52,6 +58,23 @@ jobs:
     steps:
       - name: Checkout packaging repo
         uses: actions/checkout@v4
+
+      - name: Derive standardized version metadata
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.release_tag }}"
+          if [[ ! "$TAG" =~ ^v[0-9]+([.-][a-zA-Z0-9]+)*$ ]]; then
+            echo "::error::invalid release_tag '$TAG' (expected e.g. v7 or v7.1)"
+            exit 1
+          fi
+          LOCALVER="-Droidspaces-${TAG}"
+          RELEASE_STR="4.14.355-openela${LOCALVER}"
+          ARTIFACT_NAME="cepheus-crDroid-Droidspaces-${TAG}.zip"
+          echo "LOCALVER=$LOCALVER" >> "$GITHUB_ENV"
+          echo "RELEASE_STR=$RELEASE_STR" >> "$GITHUB_ENV"
+          echo "ARTIFACT_NAME=$ARTIFACT_NAME" >> "$GITHUB_ENV"
+          echo "Kernel release string : $RELEASE_STR"
+          echo "Artifact filename     : $ARTIFACT_NAME"
 
       - name: Install build dependencies
         run: |
@@ -82,20 +105,11 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/kernel"
           rm -rf KernelSU-Next
-          # Real git checkout, NOT a tarball: KernelSU-Next's Makefile derives
-          # its version (string + code) from git describe / rev-list. A tarball
-          # has no .git, which silently produced a kernel whose image contained
-          # no "v3.0.1-legacy" string and an unverifiable version code.
-          # Fetch mechanics matter: the pinned commit is NOT reachable from any
-          # current branch head of KernelSU-Next (the legacy line was rewritten
-          # upstream), so a plain clone does not contain it and checkout dies
-          # with "reference is not a tree" — the same trap the old tarball
-          # comment warned about, one level deeper. GitHub does serve
-          # arbitrary SHAs to a direct fetch, so: init, fetch tags (needed
-          # for git describe), fetch the pinned SHA itself, then check out.
+          # Real git checkout (not a tarball): Kbuild derives KSU_VERSION and
+          # KSU_VERSION_TAG from git rev-list / git describe.
           mkdir -p KernelSU-Next
           git -C KernelSU-Next init -q
-          git -C KernelSU-Next remote add origin https://github.com/KernelSU-Next/KernelSU-Next.git
+          git -C KernelSU-Next remote add origin "${{ inputs.ksu_repo }}"
           git -C KernelSU-Next fetch -q --tags origin
           git -C KernelSU-Next fetch -q origin "${{ inputs.ksu_ref }}"
           git -C KernelSU-Next checkout -q "${{ inputs.ksu_ref }}"
@@ -105,20 +119,24 @@ jobs:
             exit 1
           fi
           DESCRIBE="$(git -C KernelSU-Next describe --tags)"
-          echo "KernelSU-Next describe: $DESCRIBE"
+          KSU_TAG="$(git -C KernelSU-Next describe --tags --abbrev=0)"
+          echo "KernelSU-Next describe: $DESCRIBE (tag=$KSU_TAG)"
+          if [ -z "$KSU_TAG" ] || [ "$KSU_TAG" = "v0.0.1" ]; then
+            echo "::error::invalid KernelSU-Next tag: '$KSU_TAG'"
+            exit 1
+          fi
+          echo "KSU_DESCRIBE=$DESCRIBE" >> "$GITHUB_ENV"
+          echo "KSU_TAG=$KSU_TAG" >> "$GITHUB_ENV"
           if [ "${{ inputs.ksu_ref }}" = "00cb93e0bc8bf3ca3680c7e8a3d7cf11d0b59071" ] && [ "$DESCRIBE" != "v3.0.1-legacy-88-g00cb93e0" ]; then
             echo "::error::unexpected KernelSU-Next describe: $DESCRIBE (expected v3.0.1-legacy-88-g00cb93e0)"
             exit 1
           fi
           test -f KernelSU-Next/kernel/Kconfig || {
             echo "::error::KernelSU-Next/kernel/Kconfig missing"
-            ls -la KernelSU-Next
             exit 1
           }
-          echo "KSU-Next @ $KSU_HEAD ready:"
-          ls KernelSU-Next | head -20
 
-      - name: Apply close_range() fix
+      - name: Apply kernel source fixes
         run: |
           set -euo pipefail
           python3 "$GITHUB_WORKSPACE/scripts/apply-kernel-fixes.py" "$RUNNER_TEMP/kernel"
@@ -128,28 +146,79 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/kernel"
           mkdir -p out
-          cp "$GITHUB_WORKSPACE/cepheus-crDroid-Droidspaces-v5-config.txt" out/.config
+          cp "$GITHUB_WORKSPACE/configs/cepheus_droidspaces_defconfig" out/.config
+          scripts/config --file out/.config --set-str CONFIG_LOCALVERSION "$LOCALVER"
           make ARCH=arm64 SUBARCH=arm64 O=out olddefconfig
-          echo "--- sanity checks (hard fail) ---"
+
+          echo "--- config sanity checks (hard fail) ---"
           fail=0
-          for k in CONFIG_KSU CONFIG_KSU_MANUAL_HOOK CONFIG_KSU_SUSFS \
-                   CONFIG_CFS_BANDWIDTH CONFIG_POSIX_MQUEUE \
-                   CONFIG_MACH_XIAOMI_CEPHEUS CONFIG_OVERLAY_FS; do
+          REQUIRED_Y=(
+            CONFIG_KSU
+            CONFIG_KSU_MANUAL_HOOK
+            CONFIG_KSU_SUSFS
+            CONFIG_MACH_XIAOMI_CEPHEUS
+            CONFIG_CFS_BANDWIDTH
+            CONFIG_POSIX_MQUEUE
+            CONFIG_OVERLAY_FS
+            CONFIG_OVERLAY_FS_REDIRECT_DIR
+            CONFIG_OVERLAY_FS_INDEX
+            CONFIG_BLK_DEV_THROTTLING
+            CONFIG_NF_TABLES
+            CONFIG_NF_TABLES_INET
+            CONFIG_NF_TABLES_IPV4
+            CONFIG_NF_TABLES_IPV6
+            CONFIG_NF_TABLES_BRIDGE
+            CONFIG_NFT_COMPAT
+            CONFIG_NFT_CT
+            CONFIG_NFT_NAT
+            CONFIG_NFT_MASQ
+            CONFIG_NFT_MASQ_IPV4
+            CONFIG_NFT_MASQ_IPV6
+            CONFIG_NFT_CHAIN_NAT_IPV4
+            CONFIG_NFT_CHAIN_NAT_IPV6
+            CONFIG_NET_L3_MASTER_DEV
+            CONFIG_IPVLAN
+            CONFIG_VXLAN
+            CONFIG_VLAN_8021Q
+            CONFIG_BRIDGE_VLAN_FILTERING
+            CONFIG_NETFILTER_XT_TARGET_CHECKSUM
+            CONFIG_IP_VS
+            CONFIG_IP_VS_NFCT
+            CONFIG_IP_VS_PROTO_TCP
+            CONFIG_IP_VS_PROTO_UDP
+            CONFIG_IP_VS_RR
+            CONFIG_NETFILTER_XT_MATCH_IPVS
+            CONFIG_NET_CLS_CGROUP
+            CONFIG_CGROUP_NET_CLASSID
+            CONFIG_CGROUP_PERF
+          )
+          for k in "${REQUIRED_Y[@]}"; do
             if ! grep -q "^${k}=y" out/.config; then
               echo "::error::$k is not =y in final .config"
               fail=1
             fi
           done
+          if grep -q '=m$' out/.config; then
+            echo "::error::unexpected loadable modules (=m) in final .config:"
+            grep '=m$' out/.config
+            fail=1
+          fi
           if ! grep -q '^# CONFIG_SCHED_WALT is not set' out/.config; then
             echo "::error::CONFIG_SCHED_WALT must be off"
             fail=1
           fi
-          if ! grep -q '^CONFIG_LOCALVERSION="-Droidspaces"' out/.config; then
-            echo "::error::CONFIG_LOCALVERSION is not \"-Droidspaces\""
+          if ! grep -q "^CONFIG_LOCALVERSION=\"${LOCALVER}\"$" out/.config; then
+            echo "::error::CONFIG_LOCALVERSION does not match \"${LOCALVER}\""
             fail=1
           fi
           [ "$fail" = 0 ] || exit 1
-          echo "config checks passed"
+          echo "config checks passed (${#REQUIRED_Y[@]} symbols verified, 0 modules)"
+
+      - name: Cache clang toolchain
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/clang
+          key: clang-r547379-android16-release
 
       - name: Download clang toolchain
         run: |
@@ -157,17 +226,18 @@ jobs:
           TC="$RUNNER_TEMP/clang"
           mkdir -p "$TC"
           cd "$TC"
-          # clang r547379: the toolchain the flash-verified local v5/v6 builds
-          # used (Android clang 20.0.0). If this download fails, the run must
-          # fail loudly — do NOT fall back to a different clang version.
-          URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android16-release/clang-r547379.tar.gz"
-          echo "downloading $URL"
-          curl -fsSL --retry 4 --retry-delay 5 --connect-timeout 25 -o clang.tar.gz "$URL" || {
-            echo "::error::clang r547379 download failed; refusing to build with a different toolchain"
-            exit 1
-          }
-          tar -xzf clang.tar.gz -C .
-          rm -f clang.tar.gz
+          if [ ! -x ./bin/clang ]; then
+            URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android16-release/clang-r547379.tar.gz"
+            echo "downloading $URL"
+            curl -fsSL --retry 4 --retry-delay 5 --connect-timeout 25 -o clang.tar.gz "$URL" || {
+              echo "::error::clang r547379 download failed; refusing to build with a different toolchain"
+              exit 1
+            }
+            tar -xzf clang.tar.gz -C .
+            rm -f clang.tar.gz
+          else
+            echo "using cached clang r547379"
+          fi
           ./bin/clang --version | tee /tmp/clang-version.txt
           grep -q 'r547379' /tmp/clang-version.txt || {
             echo "::error::downloaded toolchain is not clang r547379"
@@ -184,14 +254,13 @@ jobs:
           export CROSS_COMPILE=aarch64-linux-gnu-
           export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
           set +e
-          # HOSTLOADLIBES_dtc is the variable THIS tree's scripts/Makefile.host
-          # actually expands (4.14 era); the newer HOSTLDLIBS_dtc name is
-          # ignored here. Without it, yamltree.o is linked but -lyaml is not,
-          # and lld fails with "undefined symbol: yaml_*_initialize".
+          # HOSTLOADLIBES_dtc is required on Linux 4.14 when libyaml-dev is installed.
           make -j"$(nproc)" O=out \
             CC=clang AR=llvm-ar LD=ld.lld NM=llvm-nm \
             OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
             HOSTLOADLIBES_dtc=-lyaml \
+            KBUILD_BUILD_USER=lgpay \
+            KBUILD_BUILD_HOST=github-actions \
             Image.gz-dtb > "$RUNNER_TEMP/build.log" 2>&1
           RC=$?
           set -e
@@ -202,6 +271,8 @@ jobs:
             grep -nE "error:|Error [0-9]|No rule to make" "$RUNNER_TEMP/build.log" | tail -n 40 || true
             exit $RC
           fi
+          echo "=== KSU / SUSFS build summary ==="
+          grep -E "KernelSU-Next|SUSFS_VERSION" "$RUNNER_TEMP/build.log" | head -n 20 || true
           echo "=== build ok, tail of log ==="
           tail -n 15 "$RUNNER_TEMP/build.log"
           ls -lh out/arch/arm64/boot/Image.gz-dtb
@@ -212,23 +283,35 @@ jobs:
           cd "$RUNNER_TEMP/kernel"
           zcat out/arch/arm64/boot/Image.gz-dtb > /tmp/Image.raw || true
           test -s /tmp/Image.raw || { echo "::error::could not decompress built image"; exit 1; }
+
           echo "--- kernel release string ---"
           strings /tmp/Image.raw | grep -m1 'Linux version'
-          strings /tmp/Image.raw | grep -q '4.14.355-openela-Droidspaces' || {
-            echo "::error::kernel release string 4.14.355-openela-Droidspaces not found"
+          strings /tmp/Image.raw | grep -q "$RELEASE_STR" || {
+            echo "::error::kernel release string '$RELEASE_STR' not found in built image"
             exit 1
           }
-          echo "--- KernelSU embedded version string (regression gate) ---"
-          if ! strings /tmp/Image.raw | grep -q 'v3.0.1-legacy'; then
-            echo "::error::KernelSU version string 'v3.0.1-legacy' not found in image."
-            echo "::error::This is the tarball-fetch failure mode: KSU must be a real git checkout."
+
+          echo "--- KernelSU embedded version string (regression gate: $KSU_TAG) ---"
+          if ! strings /tmp/Image.raw | grep -q "$KSU_TAG"; then
+            echo "::error::KernelSU version string '$KSU_TAG' not found in image."
             exit 1
           fi
-          echo "--- ikconfig key symbols ---"
+
+          echo "--- ikconfig verification ---"
           scripts/extract-ikconfig /tmp/Image.raw > /tmp/ikconfig.txt
           for k in CONFIG_KSU CONFIG_KSU_MANUAL_HOOK CONFIG_KSU_SUSFS \
                    CONFIG_POSIX_MQUEUE CONFIG_CFS_BANDWIDTH \
-                   CONFIG_MACH_XIAOMI_CEPHEUS CONFIG_OVERLAY_FS; do
+                   CONFIG_MACH_XIAOMI_CEPHEUS CONFIG_OVERLAY_FS \
+                   CONFIG_OVERLAY_FS_REDIRECT_DIR CONFIG_OVERLAY_FS_INDEX \
+                   CONFIG_BLK_DEV_THROTTLING \
+                   CONFIG_NF_TABLES_INET CONFIG_NF_TABLES_IPV4 CONFIG_NF_TABLES_IPV6 \
+                   CONFIG_NFT_COMPAT CONFIG_NFT_CT CONFIG_NFT_NAT CONFIG_NFT_MASQ \
+                   CONFIG_NFT_CHAIN_NAT_IPV4 CONFIG_NFT_MASQ_IPV4 \
+                   CONFIG_NET_L3_MASTER_DEV CONFIG_IPVLAN CONFIG_VXLAN \
+                   CONFIG_VLAN_8021Q CONFIG_BRIDGE_VLAN_FILTERING \
+                   CONFIG_NETFILTER_XT_TARGET_CHECKSUM \
+                   CONFIG_IP_VS CONFIG_NETFILTER_XT_MATCH_IPVS \
+                   CONFIG_CGROUP_NET_CLASSID CONFIG_CGROUP_PERF; do
             grep -q "^${k}=y" /tmp/ikconfig.txt || {
               echo "::error::ikconfig: $k is not =y"
               exit 1
@@ -238,10 +321,11 @@ jobs:
             echo "::error::ikconfig: CONFIG_SCHED_WALT must be off"
             exit 1
           }
-          grep -q '^CONFIG_LOCALVERSION="-Droidspaces"' /tmp/ikconfig.txt || {
+          grep -q "^CONFIG_LOCALVERSION=\"${LOCALVER}\"$" /tmp/ikconfig.txt || {
             echo "::error::ikconfig: CONFIG_LOCALVERSION mismatch"
             exit 1
           }
+
           echo "--- close_range() patch anchor in source tree ---"
           test "$(grep -c 'max_fd = min(last_fd(files_fdtable(cur_fds)), max_fd)' fs/file.c)" = "1" || {
             echo "::error::close_range clamp anchor not found exactly once in fs/file.c"
@@ -260,12 +344,10 @@ jobs:
           cp out/arch/arm64/boot/Image.gz-dtb "$RUNNER_TEMP/ak3/"
 
           cd "$RUNNER_TEMP/ak3"
-          # Recovery banner: fixed wording tied to the release tag, so it
-          # matches the locally built packages (no artifact-name leakage).
-          sed -i "s|^kernel.string=.*|kernel.string=cepheus Droidspaces ${{ inputs.release_tag }} (close_range fix) 4.14.355-openela-Droidspaces|" anykernel.sh
+          sed -i "s|^kernel.string=.*|kernel.string=cepheus Droidspaces ${{ inputs.release_tag }} (${RELEASE_STR})|" anykernel.sh
           grep -m1 '^kernel.string=' anykernel.sh
 
-          ZIPPATH="$RUNNER_TEMP/${{ inputs.artifact_name }}"
+          ZIPPATH="$RUNNER_TEMP/${ARTIFACT_NAME}"
           zip -r9 "$ZIPPATH" . -x '*.zip' > /dev/null
           ls -lh "$ZIPPATH"
           sha256sum "$ZIPPATH" | tee "$RUNNER_TEMP/SHA256SUMS"
@@ -275,25 +357,30 @@ jobs:
         with:
           name: kernel-zip
           path: |
-            ${{ runner.temp }}/${{ inputs.artifact_name }}
+            ${{ runner.temp }}/${{ env.ARTIFACT_NAME }}
             ${{ runner.temp }}/SHA256SUMS
             build-config.txt
           if-no-files-found: error
 
       - name: Attach to release
+        if: ${{ inputs.publish_release }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_tag }}
           name: ${{ inputs.release_title }}
           body: |
-            Built from raystef66/kernel_xiaomi_cepheus @ ${{ env.HEAD_SHA }} (branch ${{ inputs.kernel_branch }})
-            KernelSU-Next @ ${{ inputs.ksu_ref }} — real git checkout; embedded version string v3.0.1-legacy-88 verified in CI before packaging.
-            Toolchain: AOSP clang r547379 (same as the flash-verified local builds).
+            - **Kernel release**: `${{ env.RELEASE_STR }}`
+            - **Upstream source**: `raystef66/kernel_xiaomi_cepheus` @ `${{ env.HEAD_SHA }}` (branch `${{ inputs.kernel_branch }}`)
+            - **KernelSU-Next**: `${{ env.KSU_DESCRIBE }}` (`${{ inputs.ksu_repo }}` @ `${{ inputs.ksu_ref }}`) + **SUSFS v2.1.0** (MANUAL_HOOK)
+            - **Toolchain**: AOSP clang `r547379` (Clang 20.0.0)
+            - **Source patch**: `close_range()` fd-table clamp fix in `fs/file.c` (+5 lines, see `docs/PATCH_NOTES.md`)
+            - **Config highlights (v7)**:
+              - Standardized `LOCALVERSION` (`${{ env.LOCALVER }}`) and clean CI build host metadata
+              - Complete Docker kernel delta (all built-in `=y`, zero external `.ko` modules): `CONFIG_BLK_DEV_THROTTLING`, `CONFIG_OVERLAY_FS_REDIRECT_DIR/INDEX`, full `nf_tables`/`nft` (IPv4/IPv6/INET/Bridge + compat), `IPVLAN`/`VXLAN`/`VLAN_8021Q`/`BRIDGE_VLAN_FILTERING`/`CHECKSUM`/`IP_VS`, `CGROUP_NET_CLASSID`/`CGROUP_PERF`
+              - Preserves all Droidspaces requirements: namespaces, `CFS_BANDWIDTH`, `POSIX_MQUEUE`, `OVERLAY_FS`, `SCHED_WALT` off, BBR
 
-            Includes the `close_range()` fd-table clamp fix (`fs/file.c`, +5 lines — see PATCH_NOTES.md and BUILD-v6.md). Config is identical to v5: namespaces, CFS_BANDWIDTH (--cpus), POSIX_MQUEUE, OVERLAY_FS, SCHED_WALT off, BBR. Kernel release string: `4.14.355-openela-Droidspaces`.
-
-            ⚠️ Back up your boot partition before flashing. cepheus + crDroid 16 only.
+            ⚠️ Back up your `boot` partition before flashing. **For Xiaomi Mi 9 (`cepheus`) + crDroid 16 only.**
           files: |
-            ${{ runner.temp }}/${{ inputs.artifact_name }}
+            ${{ runner.temp }}/${{ env.ARTIFACT_NAME }}
             ${{ runner.temp }}/SHA256SUMS
           fail_on_unmatched_files: true

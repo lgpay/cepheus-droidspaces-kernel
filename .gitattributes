@@ -4,6 +4,7 @@
 *.yaml       text eol=lf
 *.py         text eol=lf
 *.md         text eol=lf
+configs/*    text eol=lf
 
 # Patches must stay LF: `git apply` matches context byte-for-byte against
 # the (LF) C sources, so a CRLF checkout would fail to apply.
