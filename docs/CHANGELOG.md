@@ -5,7 +5,7 @@
 - **规范内核版本串与项目结构**
   - 统一 `CONFIG_LOCALVERSION="-Droidspaces-v7"`（由 CI 根据 `release_tag` 自动注入），`uname -r` 规范为 `4.14.355-openela-Droidspaces-v7`，构建者标识规范为 `lgpay@github-actions`。
   - 归档完整实机验证配置至 `configs/cepheus_droidspaces_defconfig`；文档统一收口至 `docs/`（`BUILD.md`、`CHANGELOG.md`、`PATCH_NOTES.md`）。
-  - CI（`.github/workflows/build.yml`）新增 `clang r547379` 缓存、`publish_release` 开关、全量 Docker 符号门禁与零模块（`=m`）校验，并明确 KernelSU-Next 来源为 `sidex15/KernelSU-Next`。
+  - CI（`.github/workflows/build.yml`）新增 `clang r547379` 缓存、`publish_release` 开关、全量 Docker 符号门禁与零模块（`=m`）校验，并明确 KernelSU-Next 来源为 `sidex15/KernelSU-Next`（commit `00cb93e0` 真实 tag 为 `v3.2.0-legacy-susfs-v2`）。
 - **补齐 48 项 Docker 内核内置配置（`=y`，0 外部模块）**
   - Blkio I/O 限速：`CONFIG_BLK_DEV_THROTTLING=y`（消除 `docker info` 的 4 条 `blkio throttle` 警告）。
   - OverlayFS 完善：`CONFIG_OVERLAY_FS_REDIRECT_DIR=y`、`CONFIG_OVERLAY_FS_INDEX=y`。

@@ -127,8 +127,8 @@ jobs:
           fi
           echo "KSU_DESCRIBE=$DESCRIBE" >> "$GITHUB_ENV"
           echo "KSU_TAG=$KSU_TAG" >> "$GITHUB_ENV"
-          if [ "${{ inputs.ksu_ref }}" = "00cb93e0bc8bf3ca3680c7e8a3d7cf11d0b59071" ] && [ "$DESCRIBE" != "v3.0.1-legacy-88-g00cb93e0" ]; then
-            echo "::error::unexpected KernelSU-Next describe: $DESCRIBE (expected v3.0.1-legacy-88-g00cb93e0)"
+          if [ "${{ inputs.ksu_ref }}" = "00cb93e0bc8bf3ca3680c7e8a3d7cf11d0b59071" ] && [ "$DESCRIBE" != "v3.2.0-legacy-susfs-v2" ] && [ "$DESCRIBE" != "v3.0.1-legacy-88-g00cb93e0" ]; then
+            echo "::error::unexpected KernelSU-Next describe: $DESCRIBE (expected v3.2.0-legacy-susfs-v2)"
             exit 1
           fi
           test -f KernelSU-Next/kernel/Kconfig || {

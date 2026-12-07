@@ -5,7 +5,7 @@ A Droidspaces- and Docker-ready Linux **4.14.355** kernel for the **Xiaomi Mi 9 
 - **Kernel release string**: `4.14.355-openela-Droidspaces-v7`
 - **Upstream source**: [`raystef66/kernel_xiaomi_cepheus`](https://github.com/raystef66/kernel_xiaomi_cepheus) (`16.0-ksun` @ `6ad047b7`, InfiniR `v2.02_A16_KSUN`)
 - **Source diff**: 1 minimal 5-line fix (`fs/file.c::__range_close()` fd-table clamp for container `close_range(3, ~0U)` hangs — see [`docs/PATCH_NOTES.md`](docs/PATCH_NOTES.md))
-- **Root & hiding**: [`sidex15/KernelSU-Next`](https://github.com/sidex15/KernelSU-Next) (`legacy-susfs-v2` @ `00cb93e0`, measured `v3.0.1-legacy-88-g00cb93e0`) + [SUSFS](https://gitlab.com/simonpunk/susfs4ksu) `v2.1.0` (`MANUAL_HOOK`)
+- **Root & hiding**: [`sidex15/KernelSU-Next`](https://github.com/sidex15/KernelSU-Next) (`legacy-susfs-v2` @ `00cb93e0`, tag `v3.2.0-legacy-susfs-v2`) + [SUSFS](https://gitlab.com/simonpunk/susfs4ksu) `v2.1.0` (`MANUAL_HOOK`)
 - **Latest validated stack**: Xiaomi Mi 9 (`cepheus`) + **crDroid 16.0 v12.14 (2026-11-22)** + **Droidspaces v7.3.0** + **Ubuntu 22.04.5 LTS** + **Docker 29.1.3**
 - **Device scope**: **cepheus + crDroid 16 only.** Always back up your `boot` partition before flashing.
 
@@ -41,7 +41,7 @@ A Droidspaces- and Docker-ready Linux **4.14.355** kernel for the **Xiaomi Mi 9 
 ## 3. KernelSU-Next 与 SUSFS 说明
 
 - **集成方式**：`CONFIG_KSU_MANUAL_HOOK=y`（内置编入内核，零外部 `.ko` 模块）
-- **实测版本（从 `Image` 提取）**：KernelSU-Next **`v3.0.1-legacy-88-g00cb93e0`** + SUSFS **`v2.1.0`**
+- **实测版本（从 `Image` 提取）**：KernelSU-Next **`v3.2.0-legacy-susfs-v2`**（commit `00cb93e0`；此前 v5/v6 从上游仓拉 tag 时显示为 `v3.0.1-legacy-88-g00cb93e0`，实为同一 commit）+ SUSFS **`v2.1.0`**
 - **仓库与锁定 Commit**：[`sidex15/KernelSU-Next`](https://github.com/sidex15/KernelSU-Next)（`legacy-susfs-v2` 分支 @ `00cb93e0bc8bf3ca3680c7e8a3d7cf11d0b59071`）
 - **为什么锁定该 Commit 而不是官方最新 Release？**
   1. 官方主线 Release（`v3.0.0` ~ `v3.4.2`）已移除 Non-GKI `MANUAL_HOOK` 与 4.14 兼容层，仅面向 GKI 5.10+ / LKM。
